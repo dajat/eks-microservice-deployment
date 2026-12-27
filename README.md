@@ -2,8 +2,6 @@
 
 This repository contains a Helm chart for deploying a single WordPress workload to Amazon EKS. It includes optional templates for an HPA, Kubernetes Ingress, and Gateway API HTTPRoute. The defaults need a few adjustments before those optional features are usable; see [Chart limitations](#chart-limitations).
 
-**Maintainer:** `dtrotter03`
-
 ## Architecture and tools
 
 - **Cloud:** Amazon EKS in `us-east-2`
