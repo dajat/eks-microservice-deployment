@@ -1,1 +1,7 @@
-eksctl
+# Local eksctl binary and downloaded archives
+/eksctl
+/eksctl.exe
+/eksctl.zip
+
+# Packaged Helm chart archives
+*.tgz
