@@ -81,6 +81,7 @@ autoscaling:
   minReplicas: 1
   maxReplicas: 100
   targetCPUUtilizationPercentage: 80
+  # Optional. Enable only when memory requests are configured for the workload.
   # targetMemoryUtilizationPercentage: 80
 
 persistence:
