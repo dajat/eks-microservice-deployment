@@ -1,57 +1,59 @@
 # Deploy WordPress on Amazon EKS with Helm
 
-This repository contains a Helm chart for deploying a WordPress workload to Amazon EKS. It includes optional templates for a Horizontal Pod Autoscaler (HPA), Kubernetes Ingress, and Gateway API HTTPRoute.
+This repository contains a Helm chart for a WordPress workload on Amazon EKS. The chart supports persistent storage, optional Horizontal Pod Autoscaling, Kubernetes Ingress, and Gateway API HTTPRoute.
+
+> WordPress is a content-management application, not a microservice. The chart directory retains its original name, but this README describes the workload accurately.
 
 ## Architecture and tools
 
-- **Cloud:** Amazon EKS in `us-east-2`
-- **Example cluster:** `enterprise-cluster`, three managed `t3.medium` nodes, node group autoscaling from 3 to 6 nodes
-- **Application:** WordPress container (the chart currently defaults to the `latest` image tag; override it with a pinned version for repeatable deployments)
-- **Packaging:** Helm chart in [`my-microservice/`](my-microservice/)
-- **Load testing:** Siege container (`jstarcher/siege`)
+- **Cloud:** Amazon EKS
+- **Example cluster:** enterprise-cluster in us-east-2
+- **Application:** WordPress container
+- **Packaging:** Helm chart in my-microservice/
+- **Storage:** PersistentVolumeClaim mounted at /var/www/html
+- **Exposure:** ClusterIP by default; Ingress, Gateway API, or LoadBalancer are opt-in
 
-The cluster settings above describe the example environment. Choose a Kubernetes version supported by EKS and your installed `eksctl`; do not assume a version based on this README is available in every region or at every time.
+The example cluster configuration is not a recommendation for every workload. EKS nodes, EBS volumes, load balancers, and data transfer can incur charges.
 
 ## Prerequisites
 
 Install and configure:
 
-- AWS CLI with credentials authorized to create and manage EKS, EC2, IAM, and related networking resources
-- `eksctl`, `kubectl`, and Helm
-- Access to an AWS region where your selected EKS Kubernetes version and instance type are available
+- AWS CLI credentials authorized to create and manage EKS resources.
+- eksctl, kubectl, and Helm.
+- An EKS-compatible storage provisioner and a default StorageClass, or configure persistence.storageClass.
+- A MySQL-compatible database reachable from the WordPress pods.
+- A Kubernetes Secret containing the database password.
 
-Check your AWS identity and tools before creating resources:
+Check your identity and tools:
 
-```bash
+~~~bash
 aws sts get-caller-identity
 aws configure get region
 eksctl version
 kubectl version --client
 helm version
-```
+kubectl get storageclass
+~~~
 
-The sample commands below use `us-east-2` and the cluster name `enterprise-cluster`. AWS resources can incur charges.
+The default PVC uses ReadWriteOnce and is intended for one WordPress replica. The chart prevents multiple replicas with a ReadWriteOnce claim. For multiple replicas, use shared ReadWriteMany storage such as EFS, configure a suitable StorageClass, and use an external shared database.
 
 ## Validate the Helm chart
 
-Run these checks before deploying:
-
-```bash
+~~~bash
 helm lint ./my-microservice
+helm template wordpress ./my-microservice --namespace wordpress
+~~~
 
-helm template wordpress ./my-microservice \
-  --namespace wordpress \
-  --set httpRoute.enabled=false \
-  --set autoscaling.enabled=true
-```
-
-The template command renders the HPA so you can inspect its target and scaling settings without creating AWS resources.
+The default render should include a PersistentVolumeClaim and health probes, use a ClusterIP Service, and omit an HTTPRoute.
 
 ## Deploy
 
-### 1. Create the EKS cluster
+### 1. Create or select an EKS cluster
 
-```bash
+Example cluster creation:
+
+~~~bash
 eksctl create cluster \
   --name enterprise-cluster \
   --region us-east-2 \
@@ -61,114 +63,113 @@ eksctl create cluster \
   --nodes-min 3 \
   --nodes-max 6 \
   --managed
-```
+~~~
 
-`eksctl` normally updates the current kubeconfig context as part of cluster creation. Confirm the context and nodes:
+Confirm your context and nodes:
 
-```bash
+~~~bash
 aws eks update-kubeconfig --name enterprise-cluster --region us-east-2
 kubectl config current-context
 kubectl get nodes -o wide
-```
+kubectl get storageclass
+~~~
 
-### 2. Install the chart
+Ensure the EBS CSI driver or your chosen storage provisioner is installed and the selected StorageClass can provision the requested volume.
 
-The chart defaults enable an HTTPRoute whose parent Gateway is named `my-gateway`. Unless that Gateway and its controller already exist, disable the route and expose the Service as a Kubernetes `LoadBalancer` for this walkthrough:
+### 2. Create the WordPress database Secret
 
-```bash
+The chart does not create a database. Use an existing MySQL-compatible database (Amazon RDS is a better production choice than a database inside the WordPress pod). Create a Kubernetes Secret for the password:
+
+~~~bash
+kubectl create namespace wordpress
+kubectl create secret generic wordpress-db \
+  --namespace wordpress \
+  --from-literal=password='REPLACE_WITH_DATABASE_PASSWORD'
+~~~
+
+Do not commit the password or put it directly in Helm values. Provide the database endpoint, name, user, and Secret name when installing the chart.
+
+### 3. Install the chart
+
+The default Service is ClusterIP, persistence is enabled, and Gateway API is disabled. Configure the existing database and Secret:
+
+~~~bash
 helm upgrade --install wordpress ./my-microservice \
   --namespace wordpress \
-  --create-namespace \
-  --set httpRoute.enabled=false \
-  --set service.type=LoadBalancer
-```
+  --set wordpress.database.host='YOUR_DATABASE_ENDPOINT:3306' \
+  --set wordpress.database.name='wordpress' \
+  --set wordpress.database.user='wordpress_app' \
+  --set wordpress.database.existingSecret='wordpress-db' \
+  --set wordpress.database.passwordKey='password'
+~~~
 
-Check the Helm release and Kubernetes resources:
+If you are doing a temporary lab and want a cloud load balancer instead of configuring an Ingress or Gateway, explicitly set:
 
-```bash
+~~~bash
+--set service.type=LoadBalancer
+~~~
+
+Check the release, pods, service, and PVC:
+
+~~~bash
 helm status wordpress --namespace wordpress
-kubectl get deployments,pods,services --namespace wordpress
+kubectl get deployments,pods,services,pvc --namespace wordpress
 kubectl get events --namespace wordpress --sort-by=.lastTimestamp
-```
+~~~
 
-### 3. Open the application
+Wait for the PVC to bind and the pod to become Ready. The startup, readiness, and liveness probes check /wp-login.php; the readiness probe will not pass until WordPress can serve that endpoint.
 
-Wait for AWS to provision the load balancer, then get its address:
+### 4. Optional: enable Gateway API
 
-```bash
-kubectl get services --namespace wordpress --watch
-```
+Gateway API is disabled by default because this repository does not create a Gateway or install a Gateway controller. After installing a compatible controller and creating a Gateway, enable the route and set its parent reference and hostname to match your cluster:
 
-Use the `EXTERNAL-IP`/hostname shown for the service in a browser with `http://`. The exact service name can vary if you set Helm's `nameOverride` or `fullnameOverride`; `kubectl get services -n wordpress` shows the installed name. Provisioning may take several minutes.
-
-### 4. Optionally enable and inspect autoscaling
-
-The chart keeps autoscaling disabled by default. To enable the HPA, first confirm that Metrics Server is installed and that the workload has CPU resource requests. Then upgrade the release:
-
-```bash
+~~~bash
 helm upgrade --install wordpress ./my-microservice \
   --namespace wordpress \
-  --set httpRoute.enabled=false \
-  --set service.type=LoadBalancer \
-  --set autoscaling.enabled=true
+  --set httpRoute.enabled=true \
+  --set httpRoute.parentRefs[0].name='YOUR_GATEWAY_NAME' \
+  --set httpRoute.parentRefs[0].sectionName='http' \
+  --set httpRoute.hostnames[0]='wordpress.example.com'
+~~~
 
-kubectl get hpa --namespace wordpress
-kubectl describe hpa --namespace wordpress
-```
+Use TLS and DNS configuration appropriate to your Gateway controller before exposing the application publicly.
 
-The chart HPA uses the `autoscaling/v2` API, targets the Deployment name generated by the same Helm fullname helper, and reads minimum/maximum replicas and utilization targets from `values.yaml`. CPU utilization defaults to 80%. An optional memory target can be configured in `values.yaml`; memory resource requests must be defined for that metric.
+### 5. Optional: enable autoscaling
 
-### 5. Run a Siege load test
+Autoscaling is disabled by default. The default ReadWriteOnce claim supports one replica only. To scale beyond one replica, first configure shared ReadWriteMany storage and an external database, then set persistence.accessModes to ReadWriteMany, choose the corresponding StorageClass, and raise autoscaling.maxReplicas.
 
-Replace `<load-balancer-hostname>` with the hostname from the previous step, then start Siege from a temporary pod:
+The HPA uses CPU utilization and requires resource requests and Metrics Server. A load test alone does not prove scaling; inspect the HPA and Deployment replica count while the test runs.
 
-```bash
-LB_URL="http://<load-balancer-hostname>"
-kubectl run siege --namespace wordpress --rm -it --restart=Never \
-  --image=jstarcher/siege -- siege -c 25 -t 2M "$LB_URL"
-```
+## Health checks and persistence
 
-The command runs 25 concurrent users for two minutes and prints request and response statistics. A load test alone does not prove autoscaling occurred; inspect the HPA and Deployment replica count while the test runs.
+- **Startup probe:** allows WordPress time to initialize before other probes begin.
+- **Readiness probe:** removes the pod from Service endpoints if /wp-login.php is unavailable.
+- **Liveness probe:** restarts a container that repeatedly fails the application endpoint check.
+- **PVC:** stores WordPress files under /var/www/html; the claim is created by the chart unless persistence.existingClaim is set.
+- **Storage class:** an empty persistence.storageClass uses the cluster default StorageClass.
 
-## Chart configuration
-
-The main settings are in [`my-microservice/values.yaml`](my-microservice/values.yaml). For example, create a local values file and pass it with `-f`:
-
-```bash
-helm upgrade --install wordpress ./my-microservice \
-  --namespace wordpress --create-namespace \
-  --set httpRoute.enabled=false \
-  --set service.type=LoadBalancer \
-  -f my-values.yaml
-```
-
-The default image tag is `latest`; pin a specific WordPress image tag for repeatable deployments. The chart's `appVersion` is `1.16.0`, but `values.yaml` explicitly sets the image tag to `latest`, so the deployed image follows `latest` unless overridden.
-
-## Chart limitations and follow-up work
-
-- **Gateway API:** `httpRoute.enabled` defaults to `true` and references a Gateway called `my-gateway`; this repository does not define that Gateway or install a Gateway controller. The deployment command disables the route. To use Gateway API, install/configure a compatible controller and Gateway, then set the parent reference and hostname to match your environment.
-- **Persistence:** `persistence.enabled` and its size are declared in `values.yaml`, but the chart has no PersistentVolumeClaim template and the Deployment does not mount a claim. WordPress files are therefore not persisted by this setting. Add a PVC and mount it at the appropriate WordPress data path before relying on persistence.
-- **Ingress:** Ingress is disabled by default. Enabling it requires an ingress controller and suitable host/DNS configuration.
-- **Production readiness:** Review image pinning, secrets and database configuration, storage, security contexts, probes, resource requests/limits, and TLS before using this sample for production.
+For a single replica on EBS, ReadWriteOnce is appropriate. Multi-replica WordPress needs shared content storage and a shared database; do not simply increase HPA replicas while keeping the default EBS claim.
 
 ## Cleanup
 
 Remove the Helm release and namespace:
 
-```bash
+~~~bash
 helm uninstall wordpress --namespace wordpress
 kubectl delete namespace wordpress
-```
+~~~
 
-Delete the EKS cluster and its managed node group when finished:
+Delete the EKS cluster when finished:
 
-```bash
+~~~bash
 eksctl delete cluster --name enterprise-cluster --region us-east-2
-```
+~~~
+
+Also remove any separately created database, storage volumes, Secrets, or load balancers that are not removed with the Helm release.
 
 ## Repository layout
 
-```text
+~~~text
 .
 ├── README.md
 └── my-microservice/
@@ -176,8 +177,9 @@ eksctl delete cluster --name enterprise-cluster --region us-east-2
     ├── values.yaml
     └── templates/
         ├── deployment.yaml
+        ├── pvc.yaml
         ├── hpa.yaml
         ├── ingress.yaml
         ├── service.yaml
         └── httproute.yaml
-```
+~~~
