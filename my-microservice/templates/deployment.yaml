@@ -1,3 +1,9 @@
+{{- if and .Values.persistence.enabled (gt (int .Values.replicaCount) 1) (not (has "ReadWriteMany" .Values.persistence.accessModes)) -}}
+{{- fail "replicaCount greater than 1 requires persistence.accessModes to include ReadWriteMany." -}}
+{{- end -}}
+{{- if and .Values.persistence.enabled .Values.autoscaling.enabled (gt (int .Values.autoscaling.maxReplicas) 1) (not (has "ReadWriteMany" .Values.persistence.accessModes)) -}}
+{{- fail "autoscaling.maxReplicas greater than 1 requires persistence.accessModes to include ReadWriteMany." -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,6 +50,26 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+          {{- with .Values.wordpress.database }}
+          {{- if .existingSecret }}
+          env:
+            - name: WORDPRESS_DB_HOST
+              value: {{ required "wordpress.database.host is required when existingSecret is set." .host | quote }}
+            - name: WORDPRESS_DB_NAME
+              value: {{ required "wordpress.database.name is required when existingSecret is set." .name | quote }}
+            - name: WORDPRESS_DB_USER
+              value: {{ required "wordpress.database.user is required when existingSecret is set." .user | quote }}
+            - name: WORDPRESS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingSecret | quote }}
+                  key: {{ .passwordKey | quote }}
+          {{- end }}
+          {{- end }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with .Values.livenessProbe }}
           livenessProbe:
             {{- toYaml . | nindent 12 }}
@@ -56,13 +82,26 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with .Values.volumeMounts }}
+          {{- if or .Values.persistence.enabled .Values.volumeMounts }}
           volumeMounts:
+            {{- if .Values.persistence.enabled }}
+            - name: wordpress-data
+              mountPath: {{ .Values.persistence.mountPath | quote }}
+            {{- end }}
+            {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
-      {{- with .Values.volumes }}
+      {{- if or .Values.persistence.enabled .Values.volumes }}
       volumes:
+        {{- if .Values.persistence.enabled }}
+        - name: wordpress-data
+          persistentVolumeClaim:
+            claimName: {{ default (include "my-microservice.fullname" .) .Values.persistence.existingClaim }}
+        {{- end }}
+        {{- with .Values.volumes }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

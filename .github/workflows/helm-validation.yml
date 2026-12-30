@@ -1,0 +1,41 @@
+name: Validate Helm Chart
+
+on:
+  push:
+    branches: [main, 'kubernetes/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Lint chart
+        run: helm lint ./my-microservice
+
+      - name: Render default chart configuration
+        run: helm template wordpress ./my-microservice --namespace wordpress > rendered.yaml
+
+      - name: Verify default storage, probes, and exposure settings
+        run: |
+          grep -q "kind: PersistentVolumeClaim" rendered.yaml
+          grep -q 'mountPath: "/var/www/html"' rendered.yaml
+          grep -q "startupProbe:" rendered.yaml
+          grep -q "livenessProbe:" rendered.yaml
+          grep -q "readinessProbe:" rendered.yaml
+          grep -q "type: ClusterIP" rendered.yaml
+          if grep -q "kind: HTTPRoute" rendered.yaml; then
+            echo "HTTPRoute must be disabled by default."
+            exit 1
+          fi
