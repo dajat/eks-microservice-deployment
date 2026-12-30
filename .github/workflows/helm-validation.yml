@@ -30,7 +30,7 @@ jobs:
       - name: Verify default storage, probes, and exposure settings
         run: |
           grep -q "kind: PersistentVolumeClaim" rendered.yaml
-          grep -q "mountPath: /var/www/html" rendered.yaml
+          grep -q 'mountPath: "/var/www/html"' rendered.yaml
           grep -q "startupProbe:" rendered.yaml
           grep -q "livenessProbe:" rendered.yaml
           grep -q "readinessProbe:" rendered.yaml
